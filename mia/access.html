@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1220">
+  <meta name="description" content="MIA privada con Cloudflare Access y búsqueda RET.">
+  <title>MIA privada · TuEmpleadoIA</title>
+  <style>
+    :root{color-scheme:dark;--bg:#0b1220;--panel:#111d30;--line:#24334a;--text:#e8eef8;--muted:#91a0b7;--blue:#6ea8fe;--green:#53d6a1;--danger:#ff8d8d}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px system-ui,sans-serif;min-height:100vh}.app{max-width:980px;margin:auto;padding:24px}.header{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:18px}.header h1{font-size:22px;margin:0}.header p,.hint{color:var(--muted);font-size:13px;margin:5px 0}.grid{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:18px;margin-top:18px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px}.chat{min-height:55vh;max-height:68vh;overflow:auto;display:flex;flex-direction:column;gap:14px}.bubble{max-width:90%;padding:12px 14px;border:1px solid var(--line);border-radius:12px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}.user{align-self:flex-end;background:#1c3c68}.assistant{align-self:flex-start;background:#142137}.sources{font-size:12px;color:#b9c9dd;margin-top:8px}.sources ul{padding-left:18px}.composer{display:flex;gap:8px;margin-top:12px}textarea,input,button{font:inherit}textarea,input{background:#0c1626;color:var(--text);border:1px solid var(--line);border-radius:9px;padding:11px}textarea{flex:1;resize:vertical;min-height:48px;max-height:160px}button{background:#2763a8;color:white;border:0;border-radius:9px;padding:10px 14px;font-weight:650;cursor:pointer}button:disabled{opacity:.55;cursor:wait}.repo-list{display:grid;gap:7px;margin:10px 0}.repo{display:flex;gap:8px;align-items:center;padding:9px;border:1px solid var(--line);border-radius:8px;font-size:13px;overflow-wrap:anywhere}.section{border-top:1px solid var(--line);padding-top:14px;margin-top:16px}.section h2{font-size:15px;margin:0}.status{min-height:20px;color:var(--muted);font-size:12px;margin:8px 0}.error{color:var(--danger)}.ingest{display:flex;gap:7px;margin-top:8px}.ingest input{min-width:0;width:100%}.ingest button{white-space:nowrap}.login{margin:18px 0;padding:12px;border:1px solid #38577a;border-radius:10px;color:#c9dcf5;background:#102039}@media(max-width:760px){.app{padding:14px}.grid{grid-template-columns:1fr}.chat{min-height:40vh;max-height:55vh}.header{align-items:flex-start;gap:10px}}
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header class="header"><div><h1>MIA <span style="color:var(--green)">·</span> TuEmpleadoIA</h1><p>Asistente privado · RET</p></div><button id="refresh" type="button">Actualizar repos</button></header>
+    <div class="login" id="login-note">La API está protegida por Cloudflare Access. Si la sesión no está activa, abre <a href="https://api-qwen.tuempleadoia.org/ ping" id="access-link" style="color:var(--blue)">la API protegida</a>, inicia sesión y vuelve a esta página.</div>
+    <div class="grid">
+      <section class="panel" aria-label="Chat con MIA">
+        <div class="chat" id="chat" aria-live="polite"></div>
+        <form class="composer" id="chat-form"><textarea id="message" maxlength="12000" required placeholder="Escribe tu mensaje a MIA…"></textarea><button id="send" type="submit">Enviar</button></form>
+        <div class="hint">Las respuestas RET incluyen referencias a repositorio, archivo y fragmento.</div>
+      </section>
+      <aside class="panel">
+        <h2 style="font-size:16px;margin:0">Repositorios indexados</h2>
+        <p class="hint">Selecciona cuáles usar como contexto de esta consulta.</p>
+        <div class="repo-list" id="repos"><p class="hint">Cargando…</p></div>
+        <div class="section"><h2>Indexar repositorio</h2><p class="hint">URL HTTPS de un repositorio GitHub.</p>
+          <form class="ingest" id="ingest-form"><input id="repo-url" type="url" required placeholder="https://github.com/owner/repo"><button id="ingest" type="submit">Indexar</button></form>
+        </div>
+        <p class="status" id="status" role="status" aria-live="polite"></p>
+      </aside>
+    </div>
+  </main>
+<script>
+(() => {
+  'use strict';
+  const API = 'https://api-qwen.tuempleadoia.org';
+  const $ = (id) => document.getElementById(id);
+  const chat = $('chat');
+  let repositories = [];
+  const apiFetch = (path, options = {}) => fetch(`${API}${path}`, {
+    ...options,
+    credentials: 'include',
+    headers: { ...(options.headers || {}), ...(options.body ? { 'Content-Type': 'application/json' } : {}) }
+  });
+  function bubble(role, text, sources = []) {
+    const el = document.createElement('article');
+    el.className = `bubble ${role}`;
+    el.textContent = text;
+    if (sources.length) {
+      const area = document.createElement('div'); area.className = 'sources';
+      const title = document.createElement('strong'); title.textContent = 'Fuentes RET'; area.append(title);
+      const list = document.createElement('ul');
+      sources.forEach((source) => {
+        const item = document.createElement('li');
+        item.textContent = `${source.repositorio || 'repositorio'} / ${source.ruta || 'archivo'} · fragmento ${source.fragmento ?? '?'}`;
+        list.append(item);
+      });
+      area.append(list); el.append(area);
+    }
+    chat.append(el); chat.scrollTop = chat.scrollHeight;
+  }
+  async function responseData(response) {
+    let data = {}; try { data = await response.json(); } catch { /* non-JSON response */ }
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 403) throw new Error('Cloudflare Access no autorizó la solicitud. Abre la API protegida, inicia sesión con un correo permitido y vuelve a MIA.');
+      throw new Error(data.detail || data.mensaje || `Error HTTP ${response.status}`);
+    }
+    return data;
+  }
+  function renderRepos() {
+    const root = $('repos'); root.replaceChildren();
+    if (!repositories.length) { const empty = document.createElement('p'); empty.className = 'hint'; empty.textContent = 'No hay repositorios indexados. Agrega uno para comenzar.'; root.append(empty); return; }
+    repositories.forEach((repo) => {
+      const label = document.createElement('label'); label.className = 'repo';
+      const check = document.createElement('input'); check.type = 'checkbox'; check.value = repo.id; check.checked = true;
+      const name = document.createElement('span'); name.textContent = repo.full_name || repo.id || repo.name || 'Repositorio';
+      label.append(check, name); root.append(label);
+    });
+  }
+  async function loadRepos() {
+    const status = $('status'); status.className = 'status'; status.textContent = 'Consultando RET…';
+    try {
+      const data = await responseData(await apiFetch('/api/mia/repositories'));
+      repositories = Array.isArray(data.repositories) ? data.repositories : [];
+      renderRepos(); status.textContent = `RET conectado · ${repositories.length} repositorio(s) indexado(s).`;
+    } catch (error) { status.className = 'status error'; status.textContent = error.message; }
+  }
+  $('chat-form').addEventListener('submit', async (event) => {
+    event.preventDefault(); const text = $('message').value.trim(); if (!text) return;
+    $('send').disabled = true; bubble('user', text); $('message').value = '';
+    try {
+      const repository_ids = [...document.querySelectorAll('#repos input:checked')].map((node) => node.value);
+      const data = await responseData(await apiFetch('/api/mia/chat', { method: 'POST', body: JSON.stringify({ mensaje: text, repository_ids }) }));
+      if (typeof data.respuesta !== 'string' || !data.respuesta.trim()) throw new Error('La API no devolvió una respuesta válida.');
+      bubble('assistant', data.respuesta.trim(), Array.isArray(data.fuentes) ? data.fuentes : []);
+    } catch (error) { bubble('assistant', error.message); }
+    finally { $('send').disabled = false; $('message').focus(); }
+  });
+  $('ingest-form').addEventListener('submit', async (event) => {
+    event.preventDefault(); const button = $('ingest'), status = $('status');
+    button.disabled = true; status.className = 'status'; status.textContent = 'Enviando repositorio para indexación…';
+    try {
+      const data = await responseData(await apiFetch('/api/mia/repositories/ingest', { method: 'POST', body: JSON.stringify({ url: $('repo-url').value.trim() }) }));
+      status.textContent = data.mensaje || 'Repositorio indexado.'; $('repo-url').value = ''; await loadRepos();
+    } catch (error) { status.className = 'status error'; status.textContent = error.message; }
+    finally { button.disabled = false; }
+  });
+  $('refresh').addEventListener('click', loadRepos);
+  $('access-link').href = `${API}/ping`;
+  bubble('assistant', 'Hola. Soy MIA. Selecciona repositorios RET si quieres que responda con contexto de código y fuentes.');
+  loadRepos();
+})();
+</script>
+</body>
+</html>
